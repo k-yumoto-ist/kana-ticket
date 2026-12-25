@@ -40,25 +40,121 @@ async function readJson(req){
  if(!req.headers.get('content-type')?.toLowerCase().startsWith('application/json')) throw Error('JSON required');
  const body=await req.text();if(body.length>24000)throw Error('too large');return JSON.parse(body);
 }
+const usernamePattern=/^[a-z0-9_-]{3,20}$/;
+const pinPattern=/^[0-9]{6}$/;
+const authPattern=/^u1\.([a-z0-9_-]{3,20})\.([a-f0-9]{32})$/;
+const postOpt=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+const lookup=(env,name)=>env.ACCOUNTS.get(env.ACCOUNTS.idFromName(name));
+const usernameValue=data=>typeof data?.username==='string'?data.username.trim().toLowerCase():'';
+async function pinHash(pin,salt){
+ const enc=new TextEncoder(),key=await crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveBits']);
+ const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(salt),iterations:100000},key,256);
+ return [...new Uint8Array(bits)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+function equal(a,b){
+ if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;
+ let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0;
+}
 export class KanaAccount {
- constructor(ctx){this.ctx=ctx}
+ constructor(ctx,env){this.ctx=ctx;this.env=env}
+ async userState(credential){
+  if(credential.legacy){
+   return lookup(this.env,credential.legacy).fetch('https://internal/linked/state',{headers:{'X-Kana-Linked-User':credential.username}});
+  }
+  const s=await this.ctx.storage.get('state');
+  return s?json({state:s}):fail('記録が見つかりません',404);
+ }
  async fetch(req){
   const path=new URL(req.url).pathname;
-  if(path==='/init'){
-   const data=await readJson(req);
+  if(path==='/register'){
+   const data=await readJson(req),username=usernameValue(data);
+   if(!usernamePattern.test(username)||!pinPattern.test(data.pin))return fail('ユーザーIDまたは暗証番号を確認してください');
+   const salt=token(),hash=await pinHash(data.pin,salt);
+   const credential=await this.ctx.storage.transaction(async tx=>{
+    const old=await tx.get('credential');
+    if(old)return old.legacy&&old.legacy===data.legacy?old:null;
+    const c={username,salt,hash,secret:token(),legacy:data.legacy||null};
+    await tx.put('credential',c);
+    if(!c.legacy)await tx.put('state',initial(data.import));
+    return c;
+   });
+   if(!credential)return fail('このユーザーIDは使われています。別のIDを選んでください',409);
+   if(!equal(credential.hash,await pinHash(data.pin,credential.salt)))return fail('暗証番号が違います',401);
+   return json({code:'u1.'+username+'.'+credential.secret},201);
+  }
+  if(path==='/login'){
+   const {pin}=await readJson(req);const now=Date.now();
+   const attempt=await this.ctx.storage.transaction(async tx=>{
+    const credential=await tx.get('credential');if(!credential)return null;
+    let limit=await tx.get('login-limit')||{count:0,until:0};
+    if(limit.until<=now)limit={count:0,until:now+600000};
+    if(limit.count>=5)return {limited:true};
+    limit.count++;await tx.put('login-limit',limit);return {credential};
+   });
+   if(attempt?.limited)return fail('試行回数が多いため、10分ほど待ってください',429);
+   if(!attempt?.credential)return fail('ユーザーIDか暗証番号が違います',401);
+   const c=attempt.credential;
+   if(!equal(c.hash,await pinHash(pin,c.salt)))return fail('ユーザーIDか暗証番号が違います',401);
+   await this.ctx.storage.delete('login-limit');
+   const resp=await this.userState(c);if(!resp.ok)return resp;
+   const {state}=await resp.json();return json({state,code:'u1.'+c.username+'.'+c.secret});
+  }
+  // Legacy account linkage: reserve one username, then mark the old code as unusable.
+  if(path==='/claim'){
+   const {username}=await readJson(req);
    return this.ctx.storage.transaction(async tx=>{
-    if(await tx.get('state'))return fail('already exists',409);
-    const s=initial(data.import);await tx.put('state',s);return json({state:s},201);
+    if(!await tx.get('state'))return fail('以前の記録が見つかりません',404);
+    const link=await tx.get('linked-user'),claim=await tx.get('claim-user');
+    if(link)return fail('すでに新しいログイン方式へ変更されています。ユーザーIDと暗証番号でログインしてください',409);
+    if(claim&&claim!==username)return fail('別のIDへの変更処理中です',409);
+    await tx.put('claim-user',username);return json({ok:true});
    });
   }
+  if(path==='/unclaim'){
+   const {username}=await readJson(req);
+   return this.ctx.storage.transaction(async tx=>{
+    if(!await tx.get('linked-user')&&await tx.get('claim-user')===username)await tx.delete('claim-user');
+    return json({ok:true});
+   });
+  }
+  if(path==='/confirm-link'){
+   const {username}=await readJson(req);
+   return this.ctx.storage.transaction(async tx=>{
+    if(await tx.get('claim-user')!==username)return fail('変更の確認に失敗しました',409);
+    await tx.put('linked-user',username);return json({ok:true});
+   });
+  }
+  if(path.startsWith('/user/')){
+   const c=await this.ctx.storage.get('credential');
+   if(!c||!equal(c.secret,req.headers.get('X-Kana-Session')))return fail('ログインしなおしてください',401);
+   if(c.legacy){
+    const opts={method:req.method,headers:{'X-Kana-Linked-User':c.username,'Content-Type':'application/json'}};
+    if(req.method==='POST')opts.body=await req.text();
+    return lookup(this.env,c.legacy).fetch('https://internal/linked/'+path.slice(6),opts);
+   }
+   return this.data(req,path.slice(5));
+  }
+  if(path.startsWith('/linked/')){
+   const username=req.headers.get('X-Kana-Linked-User');
+   if(!username||await this.ctx.storage.get('linked-user')!==username)return fail('ログインしなおしてください',401);
+   return this.data(req,path.slice(7));
+  }
+  if(path==='/state'||path==='/action'){
+   if(await this.ctx.storage.get('linked-user'))return fail('新しいユーザーIDと暗証番号でログインしてください',401);
+   return this.data(req,path,true);
+  }
+  return fail('not found',404);
+ }
+ async data(req,path,legacy=false){
   if(path==='/state'){
-   const s=await this.ctx.storage.get('state');return s?json({state:s}):fail('合いことばが見つかりません',404);
+   const s=await this.ctx.storage.get('state');return s?json({state:s}):fail('記録が見つかりません',404);
   }
   if(path==='/action'){
    const a=await readJson(req);
    if(typeof a.id!=='string'||!opId.test(a.id))return fail('invalid action');
    return this.ctx.storage.transaction(async tx=>{
-    const s=await tx.get('state');if(!s)return fail('合いことばが見つかりません',404);
+    if(legacy&&await tx.get('linked-user'))return fail('新しいユーザーIDと暗証番号でログインしてください',401);
+    const s=await tx.get('state');if(!s)return fail('記録が見つかりません',404);
     const old=await tx.get('op:'+a.id);
     if(old)return json({state:s,error:old.error},old.error?409:200);
     const error=apply(s,a);
@@ -80,20 +176,42 @@ async function route(req,env,assets){
  }
  if(req.headers.has('Origin')&&req.headers.get('Origin')!==u.origin)return fail('forbidden',403);
  try{
-  if(path==='/api/create'&&req.method==='POST'){
-   const data=await readJson(req);
-   const code=token();
-   const obj=env.ACCOUNTS.get(env.ACCOUNTS.idFromName(code));
-   const r=await obj.fetch('https://internal/init',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({import:data.import})});
-   if(!r.ok)return fail('作成できませんでした',503);
-   const {state}=await r.json();return json({code,state},201);
+  if((path==='/api/create'||path==='/api/login'||path==='/api/upgrade')&&req.method==='POST'){
+   const data=await readJson(req),username=usernameValue(data);
+   if(!usernamePattern.test(username)||typeof data.pin!=='string'||!pinPattern.test(data.pin))return fail('ユーザーIDは半角英数字3〜20文字、暗証番号は数字6桁にしてください');
+   const obj=lookup(env,'user:'+username);
+   if(path==='/api/login')return obj.fetch('https://internal/login',postOpt({pin:data.pin}));
+   let legacy=null,old=null;
+   if(path==='/api/upgrade'){
+    legacy=(req.headers.get('Authorization')||'').replace(/^Bearer /,'');
+    if(!hex.test(legacy))return fail('以前のユーザーでログインしてください',401);
+    old=lookup(env,legacy);
+    const claim=await old.fetch('https://internal/claim',postOpt({username}));
+    if(!claim.ok)return claim;
+   }
+   const r=await obj.fetch('https://internal/register',postOpt({username,pin:data.pin,import:data.import,legacy}));
+   if(!r.ok){
+    if(old&&r.status===409)await old.fetch('https://internal/unclaim',postOpt({username}));
+    return r;
+   }
+   if(old){
+    const confirm=await old.fetch('https://internal/confirm-link',postOpt({username}));
+    if(!confirm.ok)return confirm;
+   }
+   const {code}=await r.json();
+   const resp=await obj.fetch('https://internal/user/state',{headers:{'X-Kana-Session':code.split('.')[2]}});
+   if(!resp.ok)return resp;
+   const {state}=await resp.json();return json({code,state},201);
   }
   const code=(req.headers.get('Authorization')||'').replace(/^Bearer /,'');
-  if(!hex.test(code))return fail('合いことばを入力してください',401);
-  const obj=env.ACCOUNTS.get(env.ACCOUNTS.idFromName(code));
-  if(path==='/api/state'&&req.method==='GET')return obj.fetch('https://internal/state');
+  const auth=authPattern.exec(code);
+  if(!auth&&!hex.test(code))return fail('ログインしてください',401);
+  const obj=lookup(env,auth?'user:'+auth[1]:code);
+  const prefix=auth?'/user':'';
+  const headers=auth?{'X-Kana-Session':auth[2]}:{};
+  if(path==='/api/state'&&req.method==='GET')return obj.fetch('https://internal'+prefix+'/state',{headers});
   if(path==='/api/action'&&req.method==='POST'){
-   const data=await readJson(req);return obj.fetch('https://internal/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+   const data=await readJson(req);return obj.fetch('https://internal'+prefix+'/action',{...postOpt(data),headers:{...headers,'Content-Type':'application/json'}});
   }
   return fail('not found',404);
  }catch{return fail('通信に失敗しました。もういちどお試しください',400)}

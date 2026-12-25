@@ -17,21 +17,29 @@
 <p id="accountMessage" aria-live="polite" class="account-desc"></p>
 <section id="accountGuest" class="stack">
 <p>おうちのひとと一緒に設定しよう。メールアドレスは不要です。</p>
-<label for="loginCode">ほかの端末で使っている合いことば</label>
-<input id="loginCode" class="account-input" type="text" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="32文字の合いことば">
+<label for="loginName">ユーザーID</label>
+<input id="loginName" class="account-input" type="text" spellcheck="false" autocomplete="username" autocapitalize="none" placeholder="好きなID（半角英数字3〜20文字）" maxlength="20">
+<label for="loginPin">暗証番号（数字6桁）</label>
+<input id="loginPin" class="account-input" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="current-password" placeholder="6桁の数字">
 <button class="primary" id="loginAccount">ログイン</button>
 <hr>
-<h2>はじめてのユーザー</h2>
+<h2>はじめてのユーザー</h2><p class="account-desc">上に好きなユーザーIDと暗証番号を入力し、ユーザーを作ってください。</p>
 <label class="account-check"><input id="importGuest" type="checkbox" checked> この端末の練習きろく・チケットを引き継ぐ</label>
 <details><summary>以前のサイトの記録を引き継ぐ</summary><p class="account-desc">以前のかなチケットから書き出した記録（JSON）がある場合に貼り付けてください。</p><textarea id="legacyData" class="account-input" placeholder="記録データ（任意）"></textarea></details>
 <button class="reward" id="createAccount">新しいユーザーをつくる</button>
+<details><summary>以前の32文字の合いことばを持っている方</summary><input id="loginCode" class="account-input" type="text" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="以前の合いことば"><button id="legacyLogin">以前のユーザーでログイン</button></details>
 <button id="exportGuest">この端末の記録を書き出す</button>
 </section>
 <section id="accountActive" class="stack" hidden>
-<p class="account-ok">ログイン中</p>
-<p>別の端末で、下の合いことばを入力してください。合いことばを知っている人は記録を使えるので、大切に保管してください。再発行はできません。</p>
-<div id="accountCode" class="account-code" aria-label="合いことば"></div>
-<div class="account-actions"><button id="copyCode">合いことばをコピー</button><button id="refreshAccount">今すぐ同期</button></div>
-<button id="logoutAccount">ログアウト</button>
+<p class="account-ok" id="loginState">ログイン中</p>
+<div id="modernAccount" class="stack" hidden><p>別の端末では、ユーザーIDと自分で決めた6桁の暗証番号でログインできます。</p><p class="account-desc">ユーザーID</p><div id="accountCode" class="account-code" aria-label="ユーザーID"></div></div>
+<div id="upgradeAccount" class="stack" hidden>
+<h2>かんたんログインに変更</h2><p>今の練習きろくやチケットをそのまま引き継ぎます。設定後は、長い合いことばは不要になります。</p>
+<label for="upgradeName">新しいユーザーID</label><input id="upgradeName" class="account-input" type="text" autocomplete="username" spellcheck="false" autocapitalize="none" maxlength="20" placeholder="好きなID（半角英数字3〜20文字）">
+<label for="upgradePin">暗証番号（数字6桁）</label><input id="upgradePin" class="account-input" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="new-password" placeholder="6桁の数字">
+<button class="primary" id="upgradeButton">ログイン方法を変更する</button>
+</div>
+<div class="account-actions"><button id="refreshAccount">今すぐ同期</button><button id="logoutAccount">ログアウト</button></div>
+<p class="account-desc">暗証番号はおうちのひとが保管してください。現在、暗証番号の再発行はできません。</p>
 </section></div></dialog>
 <script src="./kana-data.js"></script><script src="./app.js"></script><script src="./sync.js"></script></html>
