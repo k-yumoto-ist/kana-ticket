@@ -1,0 +1,3 @@
+KanjiVG by Ulrich Apel. SVG path data extracted and distributed under CC BY-SA 3.0.
+https://github.com/KanjiVG/kanjivg
+https://creativecommons.org/licenses/by-sa/3.0/
